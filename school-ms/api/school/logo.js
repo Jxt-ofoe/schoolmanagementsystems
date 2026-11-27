@@ -1,8 +1,16 @@
 import { z } from 'zod';
 import { createClient } from '@supabase/supabase-js';
 
-const SUPABASE_URL = process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL;
-const ANON_KEY = process.env.VITE_SUPABASE_ANON_KEY || process.env.SUPABASE_ANON_KEY;
+const SUPABASE_URL =
+  process.env.VITE_SUPABASE_URL ||
+  process.env.SUPABASE_URL ||
+  process.env.NEXT_PUBLIC_SUPABASE_URL;
+const ANON_KEY =
+  process.env.VITE_SUPABASE_ANON_KEY ||
+  process.env.SUPABASE_ANON_KEY ||
+  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
+  process.env.SUPABASE_PUBLISHABLE_KEY ||
+  process.env.VITE_SUPABASE_PUBLISHABLE_KEY;
 
 const ALLOWED_MIME_TYPES = {
   'image/png': 'png',
@@ -280,26 +288,39 @@ export default async function handler(req, res) {
     return res.end(JSON.stringify({ error: 'Method not allowed' }));
   }
 
-  let body = '';
-  req.on('data', (chunk) => {
-    body += chunk;
-    if (body.length > 5 * 1024 * 1024) {
-      req.destroy();
+  try {
+    let data;
+    if (req.body !== undefined) {
+      data = typeof req.body === 'string' ? (req.body ? JSON.parse(req.body) : {}) : (req.body || {});
+    } else {
+      data = await new Promise((resolve, reject) => {
+        let body = '';
+        req.on('data', (chunk) => {
+          body += chunk;
+          if (body.length > 5 * 1024 * 1024) {
+            req.destroy();
+            reject(new Error('Invalid input: Payload too large'));
+          }
+        });
+        req.on('end', () => {
+          try {
+            resolve(body ? JSON.parse(body) : {});
+          } catch {
+            reject(new Error('Invalid input: Malformed JSON body'));
+          }
+        });
+        req.on('error', reject);
+      });
     }
-  });
-  req.on('end', async () => {
-    try {
-      const data = typeof body === 'string' && body ? JSON.parse(body) : req.body || {};
-      const authHeader = req.headers['authorization'];
-      const result = await handleSchoolLogo(data, authHeader);
-      res.setHeader('Content-Type', 'application/json');
-      res.end(JSON.stringify(result));
-    } catch (err) {
-      console.error('School logo handler error:', err);
-      const isClientErr = err.message?.startsWith('Unauthorized') || err.message?.startsWith('Invalid') || err.message?.startsWith('School not found') || err.message?.startsWith('Only PNG');
-      res.statusCode = isClientErr ? 400 : 500;
-      res.setHeader('Content-Type', 'application/json');
-      res.end(JSON.stringify({ error: isClientErr ? err.message : 'Internal server error' }));
-    }
-  });
+    const authHeader = req.headers['authorization'];
+    const result = await handleSchoolLogo(data, authHeader);
+    res.setHeader('Content-Type', 'application/json');
+    res.end(JSON.stringify(result));
+  } catch (err) {
+    console.error('School logo handler error:', err);
+    const isClientErr = err.message?.startsWith('Unauthorized') || err.message?.startsWith('Invalid') || err.message?.startsWith('School not found') || err.message?.startsWith('Only PNG');
+    res.statusCode = isClientErr ? 400 : 500;
+    res.setHeader('Content-Type', 'application/json');
+    res.end(JSON.stringify({ error: isClientErr ? err.message : 'Internal server error' }));
+  }
 }

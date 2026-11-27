@@ -1,9 +1,19 @@
 import { z } from 'zod';
 import { createClient } from '@supabase/supabase-js';
 
-const SUPABASE_URL = process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL;
-const ANON_KEY = process.env.VITE_SUPABASE_ANON_KEY || process.env.SUPABASE_ANON_KEY;
-const SERVICE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY;
+const SUPABASE_URL =
+  process.env.VITE_SUPABASE_URL ||
+  process.env.SUPABASE_URL ||
+  process.env.NEXT_PUBLIC_SUPABASE_URL;
+const ANON_KEY =
+  process.env.VITE_SUPABASE_ANON_KEY ||
+  process.env.SUPABASE_ANON_KEY ||
+  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
+  process.env.SUPABASE_PUBLISHABLE_KEY ||
+  process.env.VITE_SUPABASE_PUBLISHABLE_KEY;
+const SERVICE_KEY =
+  process.env.SUPABASE_SERVICE_ROLE_KEY ||
+  process.env.SUPABASE_SERVICE_KEY;
 
 const createStaffSchema = z.object({
   email: z.string().trim().toLowerCase().email('Invalid email address').max(150),
@@ -19,8 +29,12 @@ const createStaffSchema = z.object({
 });
 
 export async function handleCreateStaff(rawBody, authHeader) {
-  if (!SUPABASE_URL || !ANON_KEY || !SERVICE_KEY) {
-    throw new Error('Server configuration error: SUPABASE environment variables are not configured');
+  const missing = [];
+  if (!SUPABASE_URL) missing.push('VITE_SUPABASE_URL');
+  if (!ANON_KEY) missing.push('VITE_SUPABASE_ANON_KEY');
+  if (!SERVICE_KEY) missing.push('SUPABASE_SERVICE_ROLE_KEY');
+  if (missing.length > 0) {
+    throw new Error(`Server configuration error: missing ${missing.join(', ')} in environment variables`);
   }
 
   // 1. Zod input validation
@@ -186,31 +200,57 @@ export async function handleCreateStaff(rawBody, authHeader) {
   return { success: true, user_id: userId, outcome };
 }
 
+async function readRequestBody(req) {
+  if (req.body !== undefined) {
+    if (typeof req.body === 'string') return req.body ? JSON.parse(req.body) : {};
+    return req.body || {};
+  }
+  return new Promise((resolve, reject) => {
+    let body = '';
+    req.on('data', (chunk) => {
+      body += chunk;
+      if (body.length > 50000) {
+        req.destroy();
+        reject(new Error('Invalid input: Request payload too large'));
+      }
+    });
+    req.on('end', () => {
+      try {
+        resolve(body ? JSON.parse(body) : {});
+      } catch {
+        reject(new Error('Invalid input: Malformed JSON body'));
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
 export default async function handler(req, res) {
   if (req.method !== 'POST') {
     res.statusCode = 405;
     return res.end(JSON.stringify({ error: 'Method not allowed' }));
   }
-  let body = '';
-  req.on('data', (chunk) => {
-    body += chunk;
-    if (body.length > 50000) {
-      req.destroy();
-    }
-  });
-  req.on('end', async () => {
-    try {
-      const data = typeof body === 'string' && body ? JSON.parse(body) : req.body || {};
-      const authHeader = req.headers['authorization'];
-      const result = await handleCreateStaff(data, authHeader);
-      res.setHeader('Content-Type', 'application/json');
-      res.end(JSON.stringify(result));
-    } catch (err) {
-      console.error('Create staff error:', err);
-      const isClientErr = err.message?.startsWith('Unauthorized') || err.message?.startsWith('Invalid input') || err.message?.startsWith('A valid') || err.message?.startsWith('Only Platform') || err.message?.startsWith('Platform Super Admin') || err.message?.startsWith('Cannot add');
-      res.statusCode = isClientErr ? 400 : 500;
-      res.setHeader('Content-Type', 'application/json');
-      res.end(JSON.stringify({ error: isClientErr ? err.message : 'Internal server error' }));
-    }
-  });
+  try {
+    const data = await readRequestBody(req);
+    const authHeader = req.headers['authorization'];
+    const result = await handleCreateStaff(data, authHeader);
+    res.setHeader('Content-Type', 'application/json');
+    res.end(JSON.stringify(result));
+  } catch (err) {
+    console.error('Create staff error:', err);
+    const msg = err?.message || '';
+    const isClientErr =
+      msg.startsWith('Unauthorized') ||
+      msg.startsWith('Invalid input') ||
+      msg.startsWith('A valid') ||
+      msg.startsWith('Only Platform') ||
+      msg.startsWith('Platform Super Admin') ||
+      msg.startsWith('Cannot add') ||
+      msg.startsWith('School not found') ||
+      msg.startsWith('This person is already');
+    const isConfigErr = msg.startsWith('Server configuration error');
+    res.statusCode = isClientErr ? 400 : 500;
+    res.setHeader('Content-Type', 'application/json');
+    res.end(JSON.stringify({ error: (isClientErr || isConfigErr) ? msg : 'Internal server error' }));
+  }
 }
