@@ -1,6 +1,6 @@
 -- =============================================================================
 -- SCHOOL MANAGEMENT SYSTEM - FULL MASTER DATABASE SCHEMA BACKUP
--- Generated: 2026-11-15T01:39:51.575Z
+-- Generated: 2026-11-27T15:26:40.489Z
 -- Contains: Core Schema, Triggers, RLS Policies, RPCs, Security, & Major Features
 -- =============================================================================
 
@@ -5391,6 +5391,1156 @@ grant execute on function public.check_and_enforce_all_schools_billing_status to
 grant execute on function public.admin_mark_invoice_paid to authenticated, service_role;
 grant execute on function public.my_context to authenticated, service_role;
 grant select on public.billing_overview to authenticated;
+
+
+
+
+-- -----------------------------------------------------------------------------
+-- MIGRATION: 20261120000015_optimize_dashboard_queries.sql
+-- -----------------------------------------------------------------------------
+
+-- =============================================================================
+-- Migration 15: Optimize Dashboard Queries & Eliminate Statement Timeout
+-- 
+-- Root cause:
+-- 1. grade_entry_status and headmaster_dashboard were defined as SECURITY INVOKER,
+--    forcing Postgres to evaluate row-level security (RLS) policies 60,000+ times
+--    for every correlated subquery on the students table.
+-- 2. grade_entry_status used correlated scalar subqueries inside a SELECT over
+--    all class-subject assignments (240 rows per school x 5 subqueries = 1,200 subqueries),
+--    scanning tens of millions of rows and exceeding statement_timeout.
+-- 3. Missing composite index on students (school_id, enrollment_status, current_class_id)
+--    and student_enrollments (school_id, semester_id, status).
+--
+-- Fixes:
+-- 1. Redefine grade_entry_status with single grouped CTEs and SECURITY DEFINER.
+-- 2. Redefine headmaster_dashboard with conditional aggregation in 1 pass.
+-- 3. Redefine teacher_dashboard with optimized student lookups.
+-- 4. Redefine platform_dashboard with fast semi-join on current semester enrollments.
+-- 5. Add school_dashboard_fees_summary RPC for instant fees aggregation.
+-- 6. Add composite covering indexes.
+-- =============================================================================
+
+-- -----------------------------------------------------------------------------
+-- 1. Performance Indexes
+-- -----------------------------------------------------------------------------
+
+-- Index for counting/filtering students by school, status, and class
+create index if not exists students_school_enrollment_class_idx
+  on public.students (school_id, enrollment_status, current_class_id);
+
+-- Index for filtering enrollments by school, semester, and status
+create index if not exists student_enrollments_school_sem_status_idx
+  on public.student_enrollments (school_id, semester_id, status);
+
+-- Index for fast semester assessments lookup
+create index if not exists assessments_school_sem_class_subj_idx
+  on public.assessments (school_id, semester_id, class_id, subject_id);
+
+-- Index for scores lookup by school and assessment
+create index if not exists scores_school_assessment_idx
+  on public.scores (school_id, assessment_id);
+
+-- Partial index for active current semesters
+create index if not exists semesters_is_current_idx
+  on public.semesters (id) where is_current;
+
+
+-- -----------------------------------------------------------------------------
+-- 2. Optimized grade_entry_status (CTEs instead of correlated subqueries)
+-- -----------------------------------------------------------------------------
+create or replace function public.grade_entry_status(p_school_id uuid, p_semester_id uuid)
+returns table (
+  class_id uuid,
+  class_name text,
+  subject_id uuid,
+  subject_name text,
+  teacher_names text,
+  assessments integer,
+  weight_total numeric,
+  students integer,
+  scores_entered integer,
+  scores_expected integer
+)
+language plpgsql stable security definer set search_path = '' as $$
+begin
+  -- Authorization check
+  if not (private.is_headmaster(p_school_id) or private.is_member(p_school_id) or private.is_super_admin()) then
+    raise exception 'Not authorised' using errcode = '42501';
+  end if;
+
+  return query
+  with
+    -- 1. Count active students per class in this school (single grouped scan)
+    class_students as (
+      select st.current_class_id as cid, count(*)::int as active_students
+      from public.students st
+      where st.school_id = p_school_id
+        and st.enrollment_status = 'active'
+        and st.current_class_id is not null
+      group by st.current_class_id
+    ),
+    -- 2. Aggregate assessments count & total weight for this school & semester
+    assessment_stats as (
+      select a.class_id as cid, a.subject_id as sid,
+             count(*)::int as assessments_count,
+             coalesce(sum(a.weight), 0)::numeric as weight_sum
+      from public.assessments a
+      where a.school_id = p_school_id and a.semester_id = p_semester_id
+      group by a.class_id, a.subject_id
+    ),
+    -- 3. Aggregate scores entered
+    score_stats as (
+      select a.class_id as cid, a.subject_id as sid,
+             count(sc.id)::int as scores_entered_count
+      from public.assessments a
+      join public.scores sc on sc.assessment_id = a.id and sc.school_id = p_school_id
+      where a.school_id = p_school_id and a.semester_id = p_semester_id
+      group by a.class_id, a.subject_id
+    ),
+    -- 4. Teacher names per class & subject
+    cs as (
+      select ta.class_id as cid, ta.subject_id as sid,
+             string_agg(distinct coalesce(nullif(p.full_name, ''), p.email), ', ') as teachers
+      from public.teacher_assignments ta
+      left join public.profiles p on p.id = ta.teacher_id
+      where ta.school_id = p_school_id and ta.subject_id is not null
+      group by ta.class_id, ta.subject_id
+    )
+  select
+    c.id as class_id,
+    private.class_label(c.name, c.section) as class_name,
+    s.id as subject_id,
+    s.name as subject_name,
+    cs.teachers,
+    coalesce(ast.assessments_count, 0)::int as assessments,
+    coalesce(ast.weight_sum, 0)::numeric as weight_total,
+    coalesce(cst.active_students, 0)::int as students,
+    coalesce(sst.scores_entered_count, 0)::int as scores_entered,
+    (coalesce(ast.assessments_count, 0) * coalesce(cst.active_students, 0))::int as scores_expected
+  from cs
+  join public.classes c on c.id = cs.cid
+  join public.subjects s on s.id = cs.sid
+  left join class_students cst on cst.cid = c.id
+  left join assessment_stats ast on ast.cid = c.id and ast.sid = s.id
+  left join score_stats sst on sst.cid = c.id and sst.sid = s.id
+  order by c.level_order, c.name, s.name;
+end;
+$$;
+
+grant execute on function public.grade_entry_status(uuid, uuid) to authenticated, service_role;
+
+
+-- -----------------------------------------------------------------------------
+-- 3. Optimized headmaster_dashboard (Single pass aggregation + SECURITY DEFINER)
+-- -----------------------------------------------------------------------------
+create or replace function public.headmaster_dashboard(p_school_id uuid, p_date date default current_date)
+returns jsonb language plpgsql stable security definer set search_path = '' as $$
+declare
+  v_sem record;
+  v_result jsonb;
+  v_students_active integer;
+  v_students_total integer;
+  v_students_unplaced integer;
+  v_teachers integer;
+  v_classes integer;
+  v_subjects integer;
+  v_registered_this_semester integer;
+  v_attendance_today jsonb;
+  v_attendance_trend jsonb;
+  v_grade_entry jsonb;
+begin
+  if not (private.is_headmaster(p_school_id) or private.is_super_admin()) then
+    raise exception 'Not authorised' using errcode = '42501';
+  end if;
+
+  select id, name, starts_on, ends_on into v_sem
+  from public.semesters
+  where school_id = p_school_id and is_current
+  limit 1;
+
+  -- 1. Student counts in single pass using conditional aggregation
+  select
+    count(*) filter (where enrollment_status = 'active'),
+    count(*),
+    count(*) filter (where enrollment_status = 'active' and current_class_id is null)
+  into v_students_active, v_students_total, v_students_unplaced
+  from public.students
+  where school_id = p_school_id;
+
+  -- 2. Staff, classes, subjects
+  select count(*) into v_teachers
+  from public.school_memberships
+  where school_id = p_school_id and role = 'teacher' and status = 'active';
+
+  select count(*) into v_classes
+  from public.classes
+  where school_id = p_school_id and is_active;
+
+  select count(*) into v_subjects
+  from public.subjects
+  where school_id = p_school_id and is_active;
+
+  -- 3. Enrollments for current semester
+  if v_sem.id is not null then
+    select count(*) into v_registered_this_semester
+    from public.student_enrollments
+    where school_id = p_school_id and semester_id = v_sem.id and status <> 'voided';
+  else
+    v_registered_this_semester := 0;
+  end if;
+
+  -- 4. Attendance today
+  select jsonb_build_object(
+    'classes', count(*),
+    'submitted', count(*) filter (where se.status = 'submitted'),
+    'draft', count(*) filter (where se.status = 'draft'),
+    'not_started', count(*) filter (where se.id is null))
+  into v_attendance_today
+  from public.classes c
+  left join public.attendance_sessions se on se.class_id = c.id and se.attendance_date = p_date and se.school_id = p_school_id
+  where c.school_id = p_school_id and c.is_active;
+
+  -- 5. Attendance trend (last 14 days) in single grouped query
+  with date_range as (
+    select generate_series(p_date - 13, p_date, interval '1 day')::date as day
+  ),
+  att_summary as (
+    select
+      r.attendance_date as day,
+      count(*) as marked,
+      case when count(*) filter (where r.status <> 'excused') = 0 then null
+           else round(100.0 * count(*) filter (where r.status in ('present','late'))
+                      / count(*) filter (where r.status <> 'excused'), 1) end as rate
+    from public.attendance_records r
+    where r.school_id = p_school_id
+      and r.attendance_date between (p_date - 13) and p_date
+    group by r.attendance_date
+  )
+  select coalesce(jsonb_agg(
+    jsonb_build_object('date', dr.day, 'marked', coalesce(a.marked, 0), 'rate', a.rate)
+    order by dr.day
+  ), '[]'::jsonb)
+  into v_attendance_trend
+  from date_range dr
+  left join att_summary a on a.day = dr.day;
+
+  -- 6. Grade entry summary
+  if v_sem.id is not null then
+    select jsonb_build_object(
+      'assignments', count(*),
+      'with_assessments', count(*) filter (where g.assessments > 0),
+      'scores_entered', coalesce(sum(g.scores_entered), 0),
+      'scores_expected', coalesce(sum(g.scores_expected), 0)
+    )
+    into v_grade_entry
+    from public.grade_entry_status(p_school_id, v_sem.id) g;
+  else
+    v_grade_entry := jsonb_build_object('assignments', 0, 'with_assessments', 0, 'scores_entered', 0, 'scores_expected', 0);
+  end if;
+
+  v_result := jsonb_build_object(
+    'students_active', coalesce(v_students_active, 0),
+    'students_total',  coalesce(v_students_total, 0),
+    'students_unplaced', coalesce(v_students_unplaced, 0),
+    'teachers',  coalesce(v_teachers, 0),
+    'classes',   coalesce(v_classes, 0),
+    'subjects',  coalesce(v_subjects, 0),
+    'current_semester', case when v_sem.id is null then null else jsonb_build_object(
+        'id', v_sem.id, 'name', v_sem.name, 'starts_on', v_sem.starts_on, 'ends_on', v_sem.ends_on) end,
+    'registered_this_semester', coalesce(v_registered_this_semester, 0),
+    'attendance_today', coalesce(v_attendance_today, jsonb_build_object('classes', 0, 'submitted', 0, 'draft', 0, 'not_started', 0)),
+    'attendance_trend', coalesce(v_attendance_trend, '[]'::jsonb),
+    'grade_entry', coalesce(v_grade_entry, jsonb_build_object('assignments', 0, 'with_assessments', 0, 'scores_entered', 0, 'scores_expected', 0))
+  );
+
+  return v_result;
+end;
+$$;
+
+grant execute on function public.headmaster_dashboard(uuid, date) to authenticated, service_role;
+
+
+-- -----------------------------------------------------------------------------
+-- 4. Optimized teacher_dashboard
+-- -----------------------------------------------------------------------------
+create or replace function public.teacher_dashboard(p_school_id uuid, p_date date default current_date)
+returns jsonb language plpgsql stable security definer set search_path = '' as $$
+declare
+  v_sem uuid;
+  v_sem_name text;
+begin
+  if not (private.is_headmaster(p_school_id) or private.is_member(p_school_id) or private.is_super_admin()) then
+    raise exception 'Not authorised' using errcode = '42501';
+  end if;
+
+  select id, name into v_sem, v_sem_name
+  from public.semesters
+  where school_id = p_school_id and is_current
+  limit 1;
+
+  return jsonb_build_object(
+    'current_semester_id', v_sem,
+    'current_semester', v_sem_name,
+    'classes', coalesce((
+      select jsonb_agg(x.obj order by x.level_order, x.class_name)
+      from (
+        select c.level_order, private.class_label(c.name, c.section) as class_name,
+               jsonb_build_object(
+                 'class_id', c.id, 'class_name', private.class_label(c.name, c.section),
+                 'is_class_teacher', bool_or(ta.subject_id is null),
+                 'subjects', coalesce(jsonb_agg(jsonb_build_object('subject_id', s.id, 'subject_name', s.name)
+                                      order by s.name) filter (where s.id is not null), '[]'::jsonb),
+                 'students', coalesce(cst.active_students, 0),
+                 'attendance_status', coalesce(se.status, 'not_started')
+               ) as obj
+        from public.teacher_assignments ta
+        join public.classes c on c.id = ta.class_id
+        left join public.subjects s on s.id = ta.subject_id
+        left join lateral (
+          select count(*)::int as active_students
+          from public.students st
+          where st.school_id = p_school_id and st.current_class_id = c.id and st.enrollment_status = 'active'
+        ) cst on true
+        left join public.attendance_sessions se on se.class_id = c.id and se.attendance_date = p_date and se.school_id = p_school_id
+        where ta.teacher_id = auth.uid() and ta.school_id = p_school_id
+        group by c.id, c.level_order, c.name, c.section, cst.active_students, se.status
+      ) x
+    ), '[]'::jsonb),
+    'grade_tasks', coalesce((
+      select jsonb_agg(to_jsonb(g))
+      from public.grade_entry_status(p_school_id, v_sem) g
+      where exists (
+        select 1 from public.teacher_assignments ta
+        where ta.teacher_id = auth.uid() and ta.school_id = p_school_id
+          and ta.class_id = g.class_id and ta.subject_id = g.subject_id
+      )
+    ), '[]'::jsonb)
+  );
+end;
+$$;
+
+grant execute on function public.teacher_dashboard(uuid, date) to authenticated, service_role;
+
+
+-- -----------------------------------------------------------------------------
+-- 5. Optimized platform_dashboard
+-- -----------------------------------------------------------------------------
+create or replace function public.platform_dashboard()
+returns jsonb language plpgsql stable security definer set search_path = '' as $$
+begin
+  if not private.is_super_admin() then
+    raise exception 'Not authorised' using errcode = '42501';
+  end if;
+
+  return jsonb_build_object(
+    'schools_total', (select count(*) from public.schools),
+    'schools_active', (select count(*) from public.schools where status = 'active'),
+    'schools_inactive', (select count(*) from public.schools where status <> 'active'),
+    'students_active', (select count(*) from public.students where enrollment_status = 'active'),
+    'registered_current', (
+      select count(*)
+      from public.student_enrollments e
+      where e.status <> 'voided'
+        and exists (select 1 from public.semesters s where s.id = e.semester_id and s.is_current)
+    ),
+    'teachers', (select count(*) from public.school_memberships where role = 'teacher' and status = 'active'),
+    'billing_current', (
+      select jsonb_build_object(
+        'records', count(*),
+        'due', coalesce(sum(b.amount_due), 0),
+        'paid', coalesce(sum(b.amount_paid), 0),
+        'balance', coalesce(sum(b.balance), 0),
+        'renewed', count(*) filter (where b.amount_due > 0 and b.balance <= 0),
+        'pending', count(*) filter (where b.balance > 0 and (b.due_date is null or b.due_date >= current_date)),
+        'overdue', count(*) filter (where b.balance > 0 and b.due_date < current_date))
+      from public.semester_billing b
+      join public.semesters s on s.id = b.semester_id
+      where s.is_current),
+    'schools_without_billing', (
+      select count(*)
+      from public.schools sc
+      join public.semesters s on s.school_id = sc.id and s.is_current
+      where sc.status = 'active'
+        and not exists (select 1 from public.semester_billing b where b.semester_id = s.id)),
+    'recent_activity', coalesce((
+      select jsonb_agg(x) from (
+        select a.id, a.created_at, a.action, a.entity_type, a.actor_role, sc.name as school_name,
+               coalesce(nullif(p.full_name, ''), p.email) as actor_name
+        from public.audit_logs a
+        left join public.schools sc on sc.id = a.school_id
+        left join public.profiles p on p.id = a.actor_id
+        order by a.created_at desc limit 12) x), '[]'::jsonb)
+  );
+end;
+$$;
+
+grant execute on function public.platform_dashboard() to authenticated, service_role;
+
+
+-- -----------------------------------------------------------------------------
+-- 6. Instant School Fees Summary RPC
+-- -----------------------------------------------------------------------------
+create or replace function public.school_dashboard_fees_summary(p_school_id uuid, p_semester_id uuid)
+returns jsonb language plpgsql stable security definer set search_path = '' as $$
+declare
+  v_structures jsonb;
+  v_total_charged numeric(14,2) := 0;
+  v_total_discounted numeric(14,2) := 0;
+  v_total_paid numeric(14,2) := 0;
+  v_charges_count integer := 0;
+  v_structures_count integer := 0;
+begin
+  if not (private.is_headmaster(p_school_id) or private.is_member(p_school_id) or private.is_super_admin()) then
+    raise exception 'Not authorised' using errcode = '42501';
+  end if;
+
+  select coalesce(jsonb_agg(jsonb_build_object('id', id, 'name', name, 'amount', amount)), '[]'::jsonb),
+         count(*)
+  into v_structures, v_structures_count
+  from public.fee_structures
+  where school_id = p_school_id and semester_id = p_semester_id;
+
+  select coalesce(sum(amount), 0), coalesce(sum(discount_amount), 0), count(*)
+  into v_total_charged, v_total_discounted, v_charges_count
+  from public.student_fee_charges
+  where school_id = p_school_id and semester_id = p_semester_id;
+
+  select coalesce(sum(amount), 0)
+  into v_total_paid
+  from public.student_fee_payments
+  where school_id = p_school_id and semester_id = p_semester_id and status = 'valid';
+
+  return jsonb_build_object(
+    'structuresCount', v_structures_count,
+    'structures', v_structures,
+    'totalCharged', v_total_charged,
+    'totalDiscounted', v_total_discounted,
+    'netCharged', greatest(0, v_total_charged - v_total_discounted),
+    'totalPaid', v_total_paid,
+    'balance', greatest(0, (v_total_charged - v_total_discounted) - v_total_paid),
+    'hasCharges', (v_charges_count > 0)
+  );
+end;
+$$;
+
+grant execute on function public.school_dashboard_fees_summary(uuid, uuid) to authenticated, service_role;
+
+
+
+
+-- -----------------------------------------------------------------------------
+-- MIGRATION: 20261120000016_authorize_billing_enforcement.sql
+-- -----------------------------------------------------------------------------
+
+-- Migration: 20261120000016_authorize_billing_enforcement.sql
+-- Description: Authorize the billing-enforcement RPC (Finding H-4)
+-- Enforces that caller must be super admin, headmaster of the target school, or service_role / system.
+
+create or replace function public.check_and_enforce_school_billing_status(p_school_id uuid)
+returns jsonb
+language plpgsql security definer set search_path = '' as $$
+declare
+  v_current_sem     record;
+  v_cfg             record;
+  v_main_invoice    record;
+  v_price           numeric(10,2) := 3.00;
+  v_student_count   integer := 0;
+  v_subtotal        numeric(12,2);
+  v_discount        numeric(12,2) := 0.00;
+  v_markup          numeric(12,2) := 0.00;
+  v_total           numeric(12,2);
+  v_issue_date      date;
+  v_due_date        date;
+  v_grace_end       date;
+  v_period_label    text;
+  v_inv_number      text;
+  v_days_into_term  integer := 0;
+  v_is_overdue      boolean := false;
+  v_has_unpaid      boolean := false;
+  v_school_status   text;
+  v_topup_pending   integer := 0;
+begin
+  -- Caller authorization check: only super admin, headmaster of the school, or service_role/system
+  if not (coalesce((select auth.role()), '') = 'service_role'
+          or (select auth.uid()) is null
+          or private.is_super_admin()
+          or private.is_member_any_school_status(p_school_id, array['headmaster'])) then
+    raise exception 'Unauthorized: cannot enforce billing for this school' using errcode = '42501';
+  end if;
+
+  select status into v_school_status from public.schools where id = p_school_id;
+  if not found then
+    return jsonb_build_object('error', 'School not found');
+  end if;
+
+  -- Load billing config
+  select * into v_cfg from public.school_billing_configs where school_id = p_school_id;
+  if found then
+    v_price := coalesce(v_cfg.price_per_student, 3.00);
+  else
+    insert into public.school_billing_configs (school_id, price_per_student, billing_frequency, status)
+    values (p_school_id, 3.00, 'term', 'active')
+    returning * into v_cfg;
+    v_price := 3.00;
+  end if;
+
+  -- Find current semester
+  select s.id, s.starts_on, s.name, ay.name as academic_year_name
+  into v_current_sem
+  from public.semesters s
+  left join public.academic_years ay on ay.id = s.academic_year_id
+  where s.school_id = p_school_id and s.is_current = true
+  limit 1;
+
+  if v_current_sem.id is not null and v_current_sem.starts_on is not null then
+    v_days_into_term := current_date - v_current_sem.starts_on;
+    v_grace_end := v_current_sem.starts_on + interval '30 days';
+
+    -- Update billing config with grace period end
+    update public.school_billing_configs
+    set grace_period_end = v_grace_end,
+        term_started_at = v_current_sem.starts_on,
+        updated_at = now()
+    where school_id = p_school_id
+      and (grace_period_end is distinct from v_grace_end or term_started_at is distinct from v_current_sem.starts_on);
+
+    -- Check if main term invoice exists
+    select * into v_main_invoice
+    from public.semester_billing
+    where school_id = p_school_id
+      and semester_id = v_current_sem.id
+      and (is_topup is false or is_topup is null)
+    limit 1;
+
+    -- Day 30 Invoice Generation:
+    -- If 30 or more days into the term and no main invoice exists yet, snapshot and issue Day 30 invoice!
+    if v_days_into_term >= 30 and v_main_invoice.id is null then
+      v_issue_date := v_grace_end;
+      v_due_date := v_issue_date + interval '7 days';
+
+      -- Snapshot active students as of Day 30
+      v_student_count := public.school_active_student_snapshot(p_school_id, v_current_sem.id, v_issue_date);
+      if v_student_count = 0 then
+        -- Count current active students if snapshot is 0
+        select count(*) into v_student_count
+        from public.students
+        where school_id = p_school_id and enrollment_status = 'active';
+      end if;
+
+      v_period_label := v_current_sem.name || coalesce(' · ' || v_current_sem.academic_year_name, '');
+      v_inv_number := 'INV-' || to_char(v_issue_date, 'YYMM') || '-' || upper(substring(replace(gen_random_uuid()::text, '-', '') from 1 for 6));
+      v_subtotal := v_student_count * v_price;
+
+      if v_cfg.discount_type = 'percentage' and v_cfg.discount_value > 0 then
+        v_discount := round(v_subtotal * (v_cfg.discount_value / 100.0), 2);
+      elsif v_cfg.discount_type = 'fixed' and v_cfg.discount_value > 0 then
+        v_discount := least(v_subtotal, v_cfg.discount_value);
+      end if;
+
+      if v_cfg.pass_fee_markup and v_cfg.fee_markup_percent > 0 then
+        v_markup := round((v_subtotal - v_discount) * (v_cfg.fee_markup_percent / 100.0), 2);
+      end if;
+
+      v_total := v_subtotal - v_discount + v_markup;
+
+      insert into public.semester_billing (
+        school_id,
+        semester_id,
+        billing_frequency,
+        period_label,
+        student_count,
+        price_per_student,
+        currency,
+        discount_amount,
+        fee_markup_amount,
+        total_payable,
+        due_date,
+        grace_period_end,
+        invoice_number,
+        snapshot_date,
+        issue_date,
+        is_topup,
+        subscription_status,
+        last_calculated_at
+      ) values (
+        p_school_id,
+        v_current_sem.id,
+        'term',
+        v_period_label,
+        v_student_count,
+        v_price,
+        'GHS',
+        v_discount,
+        v_markup,
+        v_total,
+        v_due_date,
+        v_grace_end,
+        v_inv_number,
+        v_issue_date,
+        v_issue_date,
+        false,
+        'awaiting_payment',
+        now()
+      )
+      returning * into v_main_invoice;
+    end if;
+  end if;
+
+  -- Calculate pending top-up students count
+  select coalesce(sum(student_count), 0)
+  into v_topup_pending
+  from public.semester_billing
+  where school_id = p_school_id
+    and is_topup = true
+    and amount_paid < coalesce(total_payable, amount_due);
+
+  update public.school_billing_configs
+  set pending_topup_count = v_topup_pending
+  where school_id = p_school_id
+    and pending_topup_count is distinct from v_topup_pending;
+
+  -- Check if ANY invoice (main or top-up) is overdue and unpaid
+  -- Due date has passed and balance > 0
+  select exists (
+    select 1
+    from public.semester_billing
+    where school_id = p_school_id
+      and due_date < current_date
+      and amount_paid < coalesce(total_payable, amount_due)
+  ) into v_is_overdue;
+
+  -- Check if has any unpaid invoices currently issued
+  select exists (
+    select 1
+    from public.semester_billing
+    where school_id = p_school_id
+      and amount_paid < coalesce(total_payable, amount_due)
+  ) into v_has_unpaid;
+
+  -- Access Rule Enforcement:
+  -- If overdue: suspend school immediately
+  -- If paid or in grace period without overdue invoices: keep/restore school active
+  if v_is_overdue then
+    if v_school_status <> 'suspended' then
+      update public.schools
+      set status = 'suspended', updated_at = now()
+      where id = p_school_id;
+    end if;
+
+    update public.school_billing_configs
+    set status = 'payment_overdue', updated_at = now()
+    where school_id = p_school_id and status <> 'payment_overdue';
+  else
+    -- Not overdue. If school was suspended due to billing, restore it to active!
+    if v_school_status = 'suspended' then
+      update public.schools
+      set status = 'active', updated_at = now()
+      where id = p_school_id;
+    end if;
+
+    if v_days_into_term < 30 and v_main_invoice.id is null then
+      update public.school_billing_configs
+      set status = 'active', updated_at = now()
+      where school_id = p_school_id and status <> 'active';
+    elsif v_has_unpaid then
+      update public.school_billing_configs
+      set status = 'awaiting_payment', updated_at = now()
+      where school_id = p_school_id and status <> 'awaiting_payment';
+    else
+      update public.school_billing_configs
+      set status = 'active', updated_at = now()
+      where school_id = p_school_id and status <> 'active';
+    end if;
+  end if;
+
+  return jsonb_build_object(
+    'school_id', p_school_id,
+    'school_status', case when v_is_overdue then 'suspended' else 'active' end,
+    'in_grace_period', (v_days_into_term < 30),
+    'grace_period_end', v_grace_end,
+    'days_into_term', v_days_into_term,
+    'days_remaining_in_grace', greatest(0, 30 - v_days_into_term),
+    'is_overdue', v_is_overdue,
+    'has_unpaid', v_has_unpaid,
+    'pending_topup_count', v_topup_pending
+  );
+end $$;
+
+grant execute on function public.check_and_enforce_school_billing_status to authenticated, service_role;
+
+
+
+-- -----------------------------------------------------------------------------
+-- MIGRATION: 20261120000017_lockdown_school_logos_bucket.sql
+-- -----------------------------------------------------------------------------
+
+-- Migration: 20261120000017_lockdown_school_logos_bucket.sql
+-- Description: Lock down school-logos storage bucket (Finding H-2)
+-- 1. Disallow SVG in allowed_mime_types
+-- 2. Restrict INSERT/UPDATE/DELETE policies to headmasters of the school or super admins
+
+-- Remove SVG from allowed mime types on school-logos bucket
+update storage.buckets
+set allowed_mime_types = array['image/png', 'image/jpeg', 'image/webp', 'image/gif']
+where id = 'school-logos';
+
+-- Drop existing upload/update/delete policies
+drop policy if exists "Authorized users can upload school logos" on storage.objects;
+drop policy if exists "Authorized users can update school logos" on storage.objects;
+drop policy if exists "Authorized users can delete school logos" on storage.objects;
+drop policy if exists "headmaster or super admin upload own school logo" on storage.objects;
+drop policy if exists "headmaster or super admin update own school logo" on storage.objects;
+drop policy if exists "headmaster or super admin delete own school logo" on storage.objects;
+
+-- Recreate policies scoped strictly to headmaster of the school or super admin
+create policy "headmaster or super admin upload own school logo" on storage.objects
+  for insert to authenticated
+  with check (
+    bucket_id = 'school-logos'
+    and ((storage.foldername(name))[1] ~ '^[0-9a-f-]{36}$')
+    and (
+      private.is_headmaster(((storage.foldername(name))[1])::uuid)
+      or (select private.is_super_admin())
+    )
+  );
+
+create policy "headmaster or super admin update own school logo" on storage.objects
+  for update to authenticated
+  using (
+    bucket_id = 'school-logos'
+    and ((storage.foldername(name))[1] ~ '^[0-9a-f-]{36}$')
+    and (
+      private.is_headmaster(((storage.foldername(name))[1])::uuid)
+      or (select private.is_super_admin())
+    )
+  )
+  with check (
+    bucket_id = 'school-logos'
+    and ((storage.foldername(name))[1] ~ '^[0-9a-f-]{36}$')
+    and (
+      private.is_headmaster(((storage.foldername(name))[1])::uuid)
+      or (select private.is_super_admin())
+    )
+  );
+
+create policy "headmaster or super admin delete own school logo" on storage.objects
+  for delete to authenticated
+  using (
+    bucket_id = 'school-logos'
+    and ((storage.foldername(name))[1] ~ '^[0-9a-f-]{36}$')
+    and (
+      private.is_headmaster(((storage.foldername(name))[1])::uuid)
+      or (select private.is_super_admin())
+    )
+  );
+
+
+
+-- -----------------------------------------------------------------------------
+-- MIGRATION: 20261120000018_whatsapp_report_shares_expiry.sql
+-- -----------------------------------------------------------------------------
+
+-- Migration: 20261120000018_whatsapp_report_shares_expiry.sql
+-- Description: Add expiry timestamp to whatsapp_report_shares (Finding H-1)
+
+alter table public.whatsapp_report_shares
+  add column if not exists expires_at timestamptz not null default (now() + interval '30 days');
+
+-- Backfill existing rows to created_at + 30 days
+update public.whatsapp_report_shares
+set expires_at = created_at + interval '30 days';
+
+
+
+-- -----------------------------------------------------------------------------
+-- MIGRATION: 20261120000019_update_billing_price_10_cedis.sql
+-- -----------------------------------------------------------------------------
+
+-- =============================================================================
+-- Migration 19: Update Billing Price to GH₵ 10.00 per student per semester/term
+-- =============================================================================
+
+-- 1. Update platform default settings to GHS 10.00
+update public.platform_settings
+set price_per_student = 10.00,
+    updated_at = now()
+where id = true;
+
+-- Ensure schema default in platform_settings is 10.00
+alter table public.platform_settings
+  alter column price_per_student set default 10.00;
+
+-- 2. Update default price in school_billing_configs table
+alter table public.school_billing_configs
+  alter column price_per_student set default 10.00;
+
+-- Update existing configs that were on default rates (3.00 or 5.00)
+update public.school_billing_configs
+set price_per_student = 10.00,
+    updated_at = now()
+where price_per_student in (3.00, 5.00);
+
+-- 3. Update future school billing provisioning trigger
+create or replace function private.provision_school_billing_config()
+returns trigger language plpgsql security definer set search_path = '' as $$
+declare
+  v_default_price numeric(10,2) := 10.00;
+  v_due_days integer := 14;
+begin
+  select coalesce(price_per_student, 10.00)
+    into v_default_price
+    from public.platform_settings
+   where id = true;
+
+  insert into public.school_billing_configs (
+    school_id,
+    price_per_student,
+    billing_frequency,
+    billing_start_date,
+    next_billing_date,
+    due_days,
+    grace_period_days,
+    status
+  ) values (
+    new.id,
+    v_default_price,
+    'term',
+    current_date,
+    current_date,
+    v_due_days,
+    30,
+    'active'
+  ) on conflict (school_id) do nothing;
+
+  return new;
+end;
+$$;
+
+-- 4. Update check_and_enforce_school_billing_status with 10.00 fallback
+create or replace function public.check_and_enforce_school_billing_status(p_school_id uuid)
+returns jsonb
+language plpgsql security definer set search_path = '' as $$
+declare
+  v_current_sem     record;
+  v_cfg             record;
+  v_main_invoice    record;
+  v_price           numeric(10,2) := 10.00;
+  v_student_count   integer := 0;
+  v_subtotal        numeric(12,2);
+  v_discount        numeric(12,2) := 0.00;
+  v_markup          numeric(12,2) := 0.00;
+  v_total           numeric(12,2);
+  v_issue_date      date;
+  v_due_date        date;
+  v_grace_end       date;
+  v_period_label    text;
+  v_inv_number      text;
+  v_days_into_term  integer := 0;
+  v_is_overdue      boolean := false;
+  v_has_unpaid      boolean := false;
+  v_school_status   text;
+  v_topup_pending   integer := 0;
+begin
+  -- Caller authorization check: only super admin, headmaster of the school, or service_role/system
+  if not (coalesce((select auth.role()), '') = 'service_role'
+          or (select auth.uid()) is null
+          or private.is_super_admin()
+          or private.is_member_any_school_status(p_school_id, array['headmaster'])) then
+    raise exception 'Unauthorized: cannot enforce billing for this school' using errcode = '42501';
+  end if;
+
+  select status into v_school_status from public.schools where id = p_school_id;
+  if not found then
+    return jsonb_build_object('error', 'School not found');
+  end if;
+
+  -- Load billing config
+  select * into v_cfg from public.school_billing_configs where school_id = p_school_id;
+  if found then
+    v_price := coalesce(v_cfg.price_per_student, 10.00);
+  else
+    insert into public.school_billing_configs (school_id, price_per_student, billing_frequency, status)
+    values (p_school_id, 10.00, 'term', 'active')
+    returning * into v_cfg;
+    v_price := 10.00;
+  end if;
+
+  -- Find current semester
+  select s.id, s.starts_on, s.name, ay.name as academic_year_name
+  into v_current_sem
+  from public.semesters s
+  left join public.academic_years ay on ay.id = s.academic_year_id
+  where s.school_id = p_school_id and s.is_current = true
+  limit 1;
+
+  if v_current_sem.id is not null and v_current_sem.starts_on is not null then
+    v_days_into_term := current_date - v_current_sem.starts_on;
+    v_grace_end := v_current_sem.starts_on + interval '30 days';
+
+    -- Update billing config with grace period end
+    update public.school_billing_configs
+    set grace_period_end = v_grace_end,
+        term_started_at = v_current_sem.starts_on,
+        updated_at = now()
+    where school_id = p_school_id
+      and (grace_period_end is distinct from v_grace_end or term_started_at is distinct from v_current_sem.starts_on);
+
+    -- Check if main term invoice exists
+    select * into v_main_invoice
+    from public.semester_billing
+    where school_id = p_school_id
+      and semester_id = v_current_sem.id
+      and (is_topup is false or is_topup is null)
+    limit 1;
+
+    -- Day 30 Invoice Generation:
+    if v_days_into_term >= 30 and v_main_invoice.id is null then
+      v_issue_date := v_grace_end;
+      v_due_date := v_issue_date + interval '7 days';
+
+      -- Snapshot active students as of Day 30
+      v_student_count := public.school_active_student_snapshot(p_school_id, v_current_sem.id, v_issue_date);
+      if v_student_count = 0 then
+        select count(*) into v_student_count
+        from public.students
+        where school_id = p_school_id and enrollment_status = 'active';
+      end if;
+
+      v_period_label := v_current_sem.name || coalesce(' · ' || v_current_sem.academic_year_name, '');
+      v_inv_number := 'INV-' || to_char(v_issue_date, 'YYMM') || '-' || upper(substring(replace(gen_random_uuid()::text, '-', '') from 1 for 6));
+      v_subtotal := v_student_count * v_price;
+
+      if v_cfg.discount_type = 'percentage' and v_cfg.discount_value > 0 then
+        v_discount := round(v_subtotal * (v_cfg.discount_value / 100.0), 2);
+      elsif v_cfg.discount_type = 'fixed' and v_cfg.discount_value > 0 then
+        v_discount := least(v_subtotal, v_cfg.discount_value);
+      end if;
+
+      if v_cfg.pass_fee_markup and v_cfg.fee_markup_percent > 0 then
+        v_markup := round((v_subtotal - v_discount) * (v_cfg.fee_markup_percent / 100.0), 2);
+      end if;
+
+      v_total := v_subtotal - v_discount + v_markup;
+
+      insert into public.semester_billing (
+        school_id,
+        semester_id,
+        billing_frequency,
+        period_label,
+        student_count,
+        price_per_student,
+        currency,
+        discount_amount,
+        fee_markup_amount,
+        total_payable,
+        due_date,
+        grace_period_end,
+        invoice_number,
+        snapshot_date,
+        issue_date,
+        is_topup,
+        subscription_status,
+        last_calculated_at
+      ) values (
+        p_school_id,
+        v_current_sem.id,
+        'term',
+        v_period_label,
+        v_student_count,
+        v_price,
+        'GHS',
+        v_discount,
+        v_markup,
+        v_total,
+        v_due_date,
+        v_grace_end,
+        v_inv_number,
+        v_issue_date,
+        v_issue_date,
+        false,
+        'awaiting_payment',
+        now()
+      )
+      returning * into v_main_invoice;
+    end if;
+  end if;
+
+  -- Calculate pending top-up students count
+  select coalesce(sum(student_count), 0)
+  into v_topup_pending
+  from public.semester_billing
+  where school_id = p_school_id
+    and is_topup = true
+    and amount_paid < coalesce(total_payable, amount_due);
+
+  update public.school_billing_configs
+  set pending_topup_count = v_topup_pending
+  where school_id = p_school_id
+    and pending_topup_count is distinct from v_topup_pending;
+
+  -- Check if ANY invoice (main or top-up) is overdue and unpaid
+  select exists (
+    select 1
+    from public.semester_billing
+    where school_id = p_school_id
+      and due_date < current_date
+      and amount_paid < coalesce(total_payable, amount_due)
+  ) into v_is_overdue;
+
+  -- Check if has any unpaid invoices currently issued
+  select exists (
+    select 1
+    from public.semester_billing
+    where school_id = p_school_id
+      and amount_paid < coalesce(total_payable, amount_due)
+  ) into v_has_unpaid;
+
+  -- Access Rule Enforcement
+  if v_is_overdue then
+    if v_school_status <> 'suspended' then
+      update public.schools
+      set status = 'suspended', updated_at = now()
+      where id = p_school_id;
+    end if;
+
+    update public.school_billing_configs
+    set status = 'payment_overdue', updated_at = now()
+    where school_id = p_school_id and status <> 'payment_overdue';
+  else
+    if v_school_status = 'suspended' then
+      update public.schools
+      set status = 'active', updated_at = now()
+      where id = p_school_id;
+    end if;
+
+    if v_days_into_term < 30 and v_main_invoice.id is null then
+      update public.school_billing_configs
+      set status = 'active', updated_at = now()
+      where school_id = p_school_id and status <> 'active';
+    elsif v_has_unpaid then
+      update public.school_billing_configs
+      set status = 'awaiting_payment', updated_at = now()
+      where school_id = p_school_id and status <> 'awaiting_payment';
+    else
+      update public.school_billing_configs
+      set status = 'active', updated_at = now()
+      where school_id = p_school_id and status <> 'active';
+    end if;
+  end if;
+
+  return jsonb_build_object(
+    'school_id', p_school_id,
+    'school_status', case when v_is_overdue then 'suspended' else 'active' end,
+    'in_grace_period', (v_days_into_term < 30),
+    'grace_period_end', v_grace_end,
+    'days_into_term', v_days_into_term,
+    'days_remaining_in_grace', greatest(0, 30 - v_days_into_term),
+    'is_overdue', v_is_overdue,
+    'has_unpaid', v_has_unpaid,
+    'pending_topup_count', v_topup_pending
+  );
+end $$;
+
+grant execute on function public.check_and_enforce_school_billing_status to authenticated, service_role;
+
+-- 5. Update top-up billing trigger fallback price
+create or replace function private.on_student_created_topup_billing()
+returns trigger language plpgsql security definer set search_path = '' as $$
+declare
+  v_current_sem    record;
+  v_main_invoice   record;
+  v_cfg            record;
+  v_price          numeric(10,2) := 10.00;
+  v_inv_num        text;
+  v_due_date       date;
+  v_period_label   text;
+begin
+  if new.enrollment_status <> 'active' then
+    return new;
+  end if;
+
+  if tg_op = 'UPDATE' and old.enrollment_status = 'active' then
+    return new;
+  end if;
+
+  select s.id, s.name, ay.name as academic_year_name, s.starts_on
+  into v_current_sem
+  from public.semesters s
+  left join public.academic_years ay on ay.id = s.academic_year_id
+  where s.school_id = new.school_id and s.is_current = true
+  limit 1;
+
+  if v_current_sem.id is null then
+    return new;
+  end if;
+
+  select * into v_main_invoice
+  from public.semester_billing
+  where school_id = new.school_id
+    and semester_id = v_current_sem.id
+    and (is_topup is false or is_topup is null)
+  limit 1;
+
+  if v_main_invoice.id is null then
+    return new;
+  end if;
+
+  if new.admission_date is not null and v_main_invoice.snapshot_date is not null and new.admission_date <= v_main_invoice.snapshot_date then
+    return new;
+  end if;
+
+  select * into v_cfg from public.school_billing_configs where school_id = new.school_id;
+  v_price := coalesce(v_main_invoice.price_per_student, v_cfg.price_per_student, 10.00);
+
+  v_due_date := current_date + interval '7 days';
+  v_inv_num := 'TOP-' || to_char(current_date, 'YYMM') || '-' || upper(substring(replace(gen_random_uuid()::text, '-', '') from 1 for 6));
+  v_period_label := 'Top-up Invoice (+1 Student) · ' || v_current_sem.name || coalesce(' · ' || v_current_sem.academic_year_name, '');
+
+  insert into public.semester_billing (
+    school_id,
+    semester_id,
+    parent_billing_id,
+    billing_frequency,
+    period_label,
+    student_count,
+    price_per_student,
+    currency,
+    discount_amount,
+    fee_markup_amount,
+    total_payable,
+    due_date,
+    invoice_number,
+    is_topup,
+    subscription_status,
+    last_calculated_at
+  ) values (
+    new.school_id,
+    v_current_sem.id,
+    v_main_invoice.id,
+    'term',
+    v_period_label,
+    1,
+    v_price,
+    'GHS',
+    0.00,
+    0.00,
+    v_price,
+    v_due_date,
+    v_inv_num,
+    true,
+    'awaiting_payment',
+    now()
+  );
+
+  update public.school_billing_configs
+  set pending_topup_count = coalesce(pending_topup_count, 0) + 1,
+      updated_at = now()
+  where school_id = new.school_id;
+
+  return new;
+end;
+$$;
 
 
 
