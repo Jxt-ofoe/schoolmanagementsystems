@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { supabase } from '../../lib/supabase';
+import { apiFetch } from '../../lib/apiClient';
 import { useSchool } from '../../lib/auth';
 import { unwrap, useClasses, useSubjects } from '../../lib/queries';
 import { createStaffSchema, fieldErrors } from '../../lib/validation';
@@ -24,11 +25,10 @@ export async function invokeInvite(body: { email: string; full_name: string; rol
   const { data: sessData } = await supabase.auth.getSession();
   const token = sessData.session?.access_token;
 
-  const res = await fetch('/api/staff/create', {
+  const res = await apiFetch('/api/staff/create', {
     method: 'POST',
     headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${token || ''}`,
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
     },
     body: JSON.stringify(body),
   });

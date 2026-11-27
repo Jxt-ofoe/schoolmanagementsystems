@@ -1,6 +1,5 @@
 import { useState, type FormEvent } from 'react';
 import { Link, Navigate, useNavigate, useSearchParams } from 'react-router-dom';
-import { supabase } from '../../lib/supabase';
 import { useAuth } from '../../lib/auth';
 import { Button, Input, Alert } from '../../components/ui';
 import { emailSchema } from '../../lib/validation';
@@ -16,7 +15,7 @@ export function safeRedirect(next: string | null): string {
 }
 
 export function LoginPage() {
-  const { session, loading } = useAuth();
+  const { session, loading, signIn } = useAuth();
   const [params] = useSearchParams();
   const navigate = useNavigate();
   const [email, setEmail] = useState('');
@@ -35,14 +34,14 @@ export function LoginPage() {
     if (!parsed.success) return setError('Enter a valid email address.');
     if (!password) return setError('Enter your password.');
     setBusy(true);
-    const { error: err } = await supabase.auth.signInWithPassword({ email: parsed.data, password });
-    setBusy(false);
-    if (err) {
-      // Do not reveal whether the email exists
-      setError(err.message.toLowerCase().includes('invalid') ? 'Incorrect email or password.' : err.message);
-      return;
+    try {
+      await signIn(parsed.data, password);
+      navigate(safeNext, { replace: true });
+    } catch (err: any) {
+      setError(err?.message || 'Incorrect email or password.');
+    } finally {
+      setBusy(false);
     }
-    navigate(safeNext, { replace: true });
   }
 
   return (
@@ -52,7 +51,8 @@ export function LoginPage() {
         <img src="/favicon.svg" width="44" height="44" alt="" />
         <h1>Sign in</h1>
         <p className="muted">School Management System</p>
-        {params.get('reset') === 'done' && <Alert tone="success">Password updated. Sign in with your new password.</Alert>}
+        {params.get('reset') === 'done' && <Alert tone="success">Password updated. All other sessions were signed out.</Alert>}
+        {params.get('expired') === '1' && <Alert tone="info">Your session expired. Please sign in again.</Alert>}
         {error && <Alert tone="error">{error}</Alert>}
         <Input label="Email" type="email" autoComplete="username" value={email} onChange={(e) => setEmail(e.target.value)} required />
         <Input label="Password" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} required />

@@ -1,5 +1,11 @@
 import { z } from 'zod';
 import { createClient } from '@supabase/supabase-js';
+import {
+  COOKIE_ACCESS,
+  parseCookies,
+  requireAuthSession,
+  requireReauth,
+} from '../_lib/auth-middleware.js';
 
 const SUPABASE_URL =
   process.env.VITE_SUPABASE_URL ||
@@ -232,7 +238,32 @@ export default async function handler(req, res) {
   }
   try {
     const data = await readRequestBody(req);
-    const authHeader = req.headers['authorization'];
+    const cookies = parseCookies(req);
+    let authHeader = req.headers['authorization'];
+
+    // Enforce HttpOnly cookie session + CSRF + timeouts + tenant isolation when cookie session is active
+    if (cookies[COOKIE_ACCESS]) {
+      const auth = await requireAuthSession(req, res, {
+        requireCsrf: true,
+        requestedTenantId: data?.school_id || null,
+        allowedRoles: ['super_admin', 'headmaster'],
+      });
+      if (!auth.ok) {
+        res.statusCode = auth.status;
+        res.setHeader('Content-Type', 'application/json');
+        return res.end(JSON.stringify({ error: auth.error }));
+      }
+      // Optional step-up re-authentication if X-Reauth-Token is supplied or enforced
+      if (req.headers['x-reauth-token'] || process.env.ENFORCE_SENSITIVE_REAUTH === 'true') {
+        const reauth = await requireReauth(req, auth.adminClient, auth.session, 'manage_users');
+        if (!reauth.ok) {
+          res.statusCode = reauth.status;
+          res.setHeader('Content-Type', 'application/json');
+          return res.end(JSON.stringify({ error: reauth.error, code: reauth.code }));
+        }
+      }
+    }
+
     const result = await handleCreateStaff(data, authHeader);
     res.setHeader('Content-Type', 'application/json');
     res.end(JSON.stringify(result));

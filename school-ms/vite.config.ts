@@ -254,9 +254,17 @@ function adminApiPlugin() {
     }
   };
 
+  const authApiHandler = async (req: any, res: any) => {
+    const url = new URL(req.url, 'http://localhost');
+    const action = url.pathname.replace(/^\/+|\/+$/g, '').split('/').pop() || '';
+    const { handleAuthAction } = await import('./api/auth/[action].js');
+    return handleAuthAction(action, req, res);
+  };
+
   return {
     name: 'admin-api-plugin',
     configureServer(server: any) {
+      server.middlewares.use('/api/auth', authApiHandler);
       server.middlewares.use('/api/staff/create', handler);
       server.middlewares.use('/api/school/logo', logoHandler);
       server.middlewares.use('/api/communication/send-sms', smsHandler);
@@ -269,6 +277,7 @@ function adminApiPlugin() {
       server.middlewares.use('/api/billing/sync-topup', syncTopupHandler);
     },
     configurePreviewServer(server: any) {
+      server.middlewares.use('/api/auth', authApiHandler);
       server.middlewares.use('/api/staff/create', handler);
       server.middlewares.use('/api/school/logo', logoHandler);
       server.middlewares.use('/api/communication/send-sms', smsHandler);
