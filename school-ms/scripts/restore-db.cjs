@@ -1,4 +1,4 @@
-const { createClient } = require('@supabase/supabase-js');
+const { createSupabaseClient: createClient } = require('./lib/supabase-client.cjs');
 const fs = require('fs');
 const path = require('path');
 
@@ -21,7 +21,7 @@ const getArg = (name) => {
 
 // Target can be a backup Supabase project or the current one
 const TARGET_URL = getArg('target-url') || getArg('url') || process.env.VITE_SUPABASE_URL;
-const TARGET_KEY = getArg('target-key') || getArg('key') || process.env.SUPABASE_SERVICE_ROLE_KEY;
+const TARGET_KEY = getArg('target-key') || getArg('key') || process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY;
 
 if (!TARGET_URL || !TARGET_KEY) {
   console.error('Error: Target Supabase URL and Service Role Key must be specified.');

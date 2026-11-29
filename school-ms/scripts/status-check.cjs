@@ -1,4 +1,4 @@
-const { createClient } = require('@supabase/supabase-js');
+const { createSupabaseClient: createClient } = require('./lib/supabase-client.cjs');
 const fs = require('fs');
 const path = require('path');
 const envFile = path.resolve(__dirname, '../.env.local');
@@ -9,7 +9,7 @@ if (fs.existsSync(envFile)) {
     if (k && v.length) env[k] = v.join('=').trim();
   }
 }
-const supabase = createClient(env.VITE_SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY);
+const supabase = createClient(env.VITE_SUPABASE_URL, env.SUPABASE_SECRET_KEY || env.SUPABASE_SERVICE_ROLE_KEY);
 async function check() {
   const { data: schools } = await supabase.from('schools').select('id, name, code');
   console.log('Total schools in DB:', schools.length);

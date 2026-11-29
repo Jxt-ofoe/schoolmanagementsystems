@@ -324,13 +324,14 @@ export default defineConfig(({ mode }) => {
     ''
   ).trim();
 
-  const supabaseAnonKey = (
+  const supabasePublishableKey = (
+    env.VITE_SUPABASE_PUBLISHABLE_KEY ||
+    env.SUPABASE_PUBLISHABLE_KEY ||
     env.VITE_SUPABASE_ANON_KEY ||
     env.SUPABASE_ANON_KEY ||
     env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
-    env.VITE_SUPABASE_PUBLISHABLE_KEY ||
-    env.SUPABASE_PUBLISHABLE_KEY ||
     env.SUPABASE_KEY ||
+    process.env.VITE_SUPABASE_PUBLISHABLE_KEY ||
     process.env.VITE_SUPABASE_ANON_KEY ||
     process.env.SUPABASE_ANON_KEY ||
     ''
@@ -364,9 +365,10 @@ export default defineConfig(({ mode }) => {
   return {
     define: {
       'import.meta.env.VITE_SUPABASE_URL': JSON.stringify(supabaseUrl),
-      'import.meta.env.VITE_SUPABASE_ANON_KEY': JSON.stringify(supabaseAnonKey),
+      'import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY': JSON.stringify(supabasePublishableKey),
+      'import.meta.env.VITE_SUPABASE_ANON_KEY': JSON.stringify(supabasePublishableKey),
     },
-    envPrefix: ['VITE_', 'SUPABASE_'],
+    envPrefix: 'VITE_',
     plugins: [react(), adminApiPlugin()],
     server: { host: serverHost, port: 5173, allowedHosts, proxy },
     preview: { host: serverHost, port: 5173, allowedHosts, proxy },

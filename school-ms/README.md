@@ -51,19 +51,19 @@ docs/               BILLING_POLICY.md, DEPLOYMENT.md
 | Name | Where | Notes |
 |---|---|---|
 | `VITE_SUPABASE_URL` | Vercel / `.env.local` | Public |
-| `VITE_SUPABASE_ANON_KEY` | Vercel / `.env.local` | Public; RLS protects the data |
+| `VITE_SUPABASE_PUBLISHABLE_KEY` | Vercel / `.env.local` | Public; RLS protects the data |
 | `SITE_URL` | Supabase function secret | Your app URL; used for invitation links |
 | `ALLOWED_ORIGINS` | Supabase function secret | Comma-separated origins allowed to call the function |
-| `SUPABASE_SERVICE_ROLE_KEY` | injected by Supabase into functions | **Never** in Vercel, the browser, the repo or chat |
+| `SUPABASE_SECRET_KEY` | Vercel server-side API environment | Required by server-side APIs; **never** use a `VITE_` prefix, expose it to the browser, commit it, or share it. Supabase Edge Functions receive the secret-key set automatically. |
 | `TEST_DB_URL` | your shell (optional) | Direct Postgres URL of a **development** DB for `npm run test:db` |
 
-Copy `.env.example` to `.env.local` and fill in the two `VITE_` values.
+Copy `.env.example` to `.env.local` and fill in `VITE_SUPABASE_URL` and `VITE_SUPABASE_PUBLISHABLE_KEY`. For local login and other server-side API routes, also set `SUPABASE_SECRET_KEY` in `.env.local`. In deployments, configure it as a server-only environment variable for the API functions. Legacy `anon` and `service_role` key variables remain supported temporarily as fallbacks.
 
 ## Getting started
 **Against your Supabase project:** follow [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) steps 1–4, then:
 ```bash
 npm ci
-cp .env.example .env.local      # fill VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY
+cp .env.example .env.local      # fill VITE_SUPABASE_URL, VITE_SUPABASE_PUBLISHABLE_KEY and SUPABASE_SECRET_KEY
 npm run dev                     # http://localhost:5173
 ```
 

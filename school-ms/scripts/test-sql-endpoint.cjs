@@ -11,15 +11,16 @@ if (fs.existsSync(envFile)) {
 
 async function testEndpoints() {
   const url = env.VITE_SUPABASE_URL;
-  const key = env.SUPABASE_SERVICE_ROLE_KEY;
+  const key = env.SUPABASE_SECRET_KEY || env.SUPABASE_SERVICE_ROLE_KEY;
+  const keyHeaders = { apikey: key };
+  if (!key?.startsWith('sb_')) keyHeaders.Authorization = `Bearer ${key}`;
 
   // Test 1: POST /pg/query or /pg
   try {
     const res = await fetch(`${url}/pg`, {
       method: 'POST',
       headers: {
-        'apikey': key,
-        'Authorization': `Bearer ${key}`,
+        ...keyHeaders,
         'Content-Type': 'application/json'
       },
       body: JSON.stringify({ query: 'SELECT 1;' })
@@ -34,8 +35,7 @@ async function testEndpoints() {
     const res = await fetch(`${url}/rest/v1/rpc/exec_sql`, {
       method: 'POST',
       headers: {
-        'apikey': key,
-        'Authorization': `Bearer ${key}`,
+        ...keyHeaders,
         'Content-Type': 'application/json'
       },
       body: JSON.stringify({ query: 'SELECT 1;' })

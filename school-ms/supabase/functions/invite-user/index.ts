@@ -17,6 +17,31 @@ interface InviteBody { email?: unknown; full_name?: unknown; role?: unknown; sch
 const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+function getDefaultKey(keySetEnv: string): string | undefined {
+  const raw = Deno.env.get(keySetEnv);
+  if (!raw) return undefined;
+  const keySet: unknown = JSON.parse(raw);
+  if (
+    typeof keySet !== 'object' ||
+    keySet === null ||
+    !('default' in keySet) ||
+    typeof keySet.default !== 'string'
+  ) {
+    throw new Error(`${keySetEnv} must contain a default API key`);
+  }
+  return keySet.default;
+}
+
+function fetchWithoutApiKeyAuthorization(apiKey: string): typeof fetch {
+  return async (input, init) => {
+    const headers = new Headers(init?.headers);
+    if (headers.get('Authorization') === `Bearer ${apiKey}`) {
+      headers.delete('Authorization');
+    }
+    return fetch(input, { ...init, headers });
+  };
+}
+
 export function validate(body: InviteBody): { email: string; full_name: string; role: Role; school_id: string } | string {
   const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
   const full_name = typeof body.full_name === 'string' ? body.full_name.trim() : '';
@@ -39,11 +64,20 @@ export async function handler(req: Request): Promise<Response> {
   if (req.method !== 'POST') return json(req, { error: 'Method not allowed' }, 405);
 
   const url = Deno.env.get('SUPABASE_URL');
-  const anonKey = Deno.env.get('SUPABASE_ANON_KEY');
-  const serviceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
+  let publishableKey: string | undefined;
+  let secretKey: string | undefined;
+  try {
+    publishableKey =
+      getDefaultKey('SUPABASE_PUBLISHABLE_KEYS') ?? Deno.env.get('SUPABASE_ANON_KEY') ?? undefined;
+    secretKey =
+      getDefaultKey('SUPABASE_SECRET_KEYS') ?? Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? undefined;
+  } catch (error) {
+    console.error('Invalid Supabase API key configuration:', error);
+    return json(req, { error: 'Server API key configuration is invalid' }, 500);
+  }
   // The invitation link must point at OUR app. Never derive it from request headers (spoofable).
   const siteUrl = (Deno.env.get('SITE_URL') ?? '').replace(/\/+$/, '');
-  if (!url || !anonKey || !serviceKey || !/^https?:\/\//.test(siteUrl)) {
+  if (!url || !publishableKey || !secretKey || !/^https?:\/\//.test(siteUrl)) {
     return json(req, { error: 'Server is not configured (SUPABASE_* or SITE_URL secret missing)' }, 500);
   }
 
@@ -51,7 +85,13 @@ export async function handler(req: Request): Promise<Response> {
   if (!authHeader.startsWith('Bearer ')) return json(req, { error: 'Not signed in' }, 401);
 
   // Identify the caller from their own JWT
-  const caller = createClient(url, anonKey, { global: { headers: { Authorization: authHeader } }, auth: { persistSession: false } });
+  const caller = createClient(url, publishableKey, {
+    global: {
+      headers: { Authorization: authHeader },
+      fetch: fetchWithoutApiKeyAuthorization(publishableKey),
+    },
+    auth: { persistSession: false },
+  });
   const { data: userData, error: userErr } = await caller.auth.getUser(authHeader.slice(7));
   if (userErr || !userData.user) return json(req, { error: 'Not signed in' }, 401);
   const callerId = userData.user.id;
@@ -61,7 +101,10 @@ export async function handler(req: Request): Promise<Response> {
   const input = validate(body);
   if (typeof input === 'string') return json(req, { error: input }, 400);
 
-  const admin = createClient(url, serviceKey, { auth: { persistSession: false, autoRefreshToken: false } });
+  const admin = createClient(url, secretKey, {
+    global: { fetch: fetchWithoutApiKeyAuthorization(secretKey) },
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
 
   // ---- authorization (server-side, never trust the client) ----
   const { data: sa } = await admin.from('platform_admins').select('user_id').eq('user_id', callerId).maybeSingle();

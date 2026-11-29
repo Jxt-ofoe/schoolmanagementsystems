@@ -1,8 +1,13 @@
 import { z } from 'zod';
-import { createClient } from '@supabase/supabase-js';
+import {
+  createSupabaseClient as createClient,
+  getSupabasePublishableKey,
+  getSupabaseSecretKey,
+  getSupabaseUrl,
+} from '../_lib/supabase-env.js';
 
-const SUPABASE_URL = process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL;
-const ANON_KEY = process.env.VITE_SUPABASE_ANON_KEY || process.env.SUPABASE_ANON_KEY;
+const SUPABASE_URL = getSupabaseUrl();
+const ANON_KEY = getSupabasePublishableKey();
 
 const paystackVerifySchema = z.object({
   reference: z.string().trim().min(3).max(120).regex(/^[a-zA-Z0-9_.-]+$/, 'Invalid reference format'),
@@ -13,9 +18,9 @@ export async function handlePaystackVerify(rawBody, authHeader) {
     throw new Error('Server configuration error: SUPABASE_URL and ANON_KEY must be configured in environment');
   }
 
-  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  const serviceKey = getSupabaseSecretKey();
   if (!serviceKey) {
-    throw new Error('Server configuration error: SUPABASE_SERVICE_ROLE_KEY is not configured');
+    throw new Error('Server configuration error: SUPABASE_SECRET_KEY is not configured');
   }
 
   // 1. Zod input validation

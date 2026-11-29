@@ -1,9 +1,11 @@
-import { createClient } from '@supabase/supabase-js';
+import supabaseClientModule from './lib/supabase-client.cjs';
+
+const { createSupabaseClient: createClient } = supabaseClientModule;
 
 const SUPABASE_URL = process.env.VITE_SUPABASE_URL;
-const SERVICE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY;
+const SERVICE_KEY = process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY;
 if (!SUPABASE_URL || !SERVICE_KEY) {
-  console.error('Missing VITE_SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY (set in .env.local)');
+  console.error('Missing VITE_SUPABASE_URL / SUPABASE_SECRET_KEY (set in .env.local)');
   process.exit(1);
 }
 

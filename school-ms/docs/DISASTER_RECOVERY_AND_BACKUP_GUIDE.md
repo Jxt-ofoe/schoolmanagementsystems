@@ -84,8 +84,8 @@ If the primary Supabase project is completely unreachable:
 2. Update the environment variables to point to your standby project:
    ```env
    VITE_SUPABASE_URL=https://<your-backup-project-id>.supabase.co
-   VITE_SUPABASE_ANON_KEY=<your-backup-project-anon-key>
-   SUPABASE_SERVICE_ROLE_KEY=<your-backup-project-service-key>
+   VITE_SUPABASE_PUBLISHABLE_KEY=<your-backup-project-publishable-key>
+   SUPABASE_SECRET_KEY=<your-backup-project-secret-key>
    ```
 3. Redeploy or restart the app. The system immediately resumes operation on the backup database.
 

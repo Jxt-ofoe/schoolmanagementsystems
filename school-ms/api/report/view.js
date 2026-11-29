@@ -1,9 +1,13 @@
 import { z } from 'zod';
-import { createClient } from '@supabase/supabase-js';
 import { handleGetSchoolLogo } from '../school/logo.js';
+import {
+  createSupabaseClient as createClient,
+  getSupabaseSecretKey,
+  getSupabaseUrl,
+} from '../_lib/supabase-env.js';
 
-const SUPABASE_URL = process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL;
-const SERVICE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY;
+const SUPABASE_URL = getSupabaseUrl();
+const SERVICE_KEY = getSupabaseSecretKey();
 
 const shareIdSchema = z.string().uuid('Invalid report card share link');
 
@@ -50,7 +54,7 @@ export async function handleReportView(shareId) {
   const cleanShareId = parseResult.data.toLowerCase();
 
   if (!SUPABASE_URL || !SERVICE_KEY) {
-    throw new Error('Server configuration error: SUPABASE environment variables are not configured');
+    throw new Error('Server configuration error: SUPABASE_URL and SUPABASE_SECRET_KEY are not configured');
   }
 
   const adminClient = createClient(SUPABASE_URL, SERVICE_KEY, {

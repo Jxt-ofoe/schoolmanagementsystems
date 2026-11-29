@@ -1,9 +1,14 @@
 import { z } from 'zod';
-import { createClient } from '@supabase/supabase-js';
+import {
+  createSupabaseClient as createClient,
+  getSupabasePublishableKey,
+  getSupabaseSecretKey,
+  getSupabaseUrl,
+} from '../_lib/supabase-env.js';
 
-const SUPABASE_URL = process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL;
-const ANON_KEY = process.env.VITE_SUPABASE_ANON_KEY || process.env.SUPABASE_ANON_KEY;
-const SERVICE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY;
+const SUPABASE_URL = getSupabaseUrl();
+const ANON_KEY = getSupabasePublishableKey();
+const SERVICE_KEY = getSupabaseSecretKey();
 
 const recipientItemSchema = z.object({
   phone: z.string().trim().min(7).max(20),

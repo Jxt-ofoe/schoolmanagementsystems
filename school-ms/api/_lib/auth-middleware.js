@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { createClient } from '@supabase/supabase-js';
+import { createSupabaseClient as createClient, getSupabaseEnv } from './supabase-env.js';
 
 // =============================================================================
 // Security Constants & Timeouts
@@ -18,31 +18,6 @@ export const COOKIE_ACCESS = 'sms_access';
 export const COOKIE_REFRESH = 'sms_refresh';
 export const COOKIE_CSRF = 'sms_csrf';
 
-export function getSupabaseEnv() {
-  const url =
-    process.env.VITE_SUPABASE_URL ||
-    process.env.SUPABASE_URL ||
-    process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const anonKey =
-    process.env.VITE_SUPABASE_ANON_KEY ||
-    process.env.SUPABASE_ANON_KEY ||
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
-    process.env.SUPABASE_PUBLISHABLE_KEY ||
-    process.env.VITE_SUPABASE_PUBLISHABLE_KEY;
-  const serviceKey =
-    process.env.SUPABASE_SERVICE_ROLE_KEY ||
-    process.env.SUPABASE_SERVICE_KEY;
-
-  if (!url || !anonKey || !serviceKey) {
-    const missing = [];
-    if (!url) missing.push('VITE_SUPABASE_URL');
-    if (!anonKey) missing.push('VITE_SUPABASE_ANON_KEY');
-    if (!serviceKey) missing.push('SUPABASE_SERVICE_ROLE_KEY');
-    throw new Error(`Server configuration error: missing ${missing.join(', ')}`);
-  }
-  return { url, anonKey, serviceKey };
-}
-
 export function createAdminClient() {
   const { url, serviceKey } = getSupabaseEnv();
   return createClient(url, serviceKey, {
@@ -60,7 +35,7 @@ export function createAnonClient() {
 /**
  * Derives the HMAC signing key for short-lived access JWTs.
  * Security decision: never fall back to a hardcoded string secret; derive from
- * AUTH_JWT_SECRET or hash the server-only SUPABASE_SERVICE_ROLE_KEY.
+ * AUTH_JWT_SECRET or hash the server-only SUPABASE_SECRET_KEY.
  */
 function getJwtSigningKey() {
   if (process.env.AUTH_JWT_SECRET && process.env.AUTH_JWT_SECRET.length >= 32) {

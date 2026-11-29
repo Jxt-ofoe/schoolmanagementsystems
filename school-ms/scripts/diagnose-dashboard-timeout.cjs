@@ -1,4 +1,4 @@
-const { createClient } = require('@supabase/supabase-js');
+const { createSupabaseClient: createClient } = require('./lib/supabase-client.cjs');
 const fs = require('fs');
 const path = require('path');
 const envFile = path.resolve(__dirname, '../.env.local');
@@ -10,7 +10,7 @@ if (fs.existsSync(envFile)) {
   }
 }
 
-const adminSupabase = createClient(env.VITE_SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY);
+const adminSupabase = createClient(env.VITE_SUPABASE_URL, env.SUPABASE_SECRET_KEY || env.SUPABASE_SERVICE_ROLE_KEY);
 
 async function testAsUser(email, label) {
   console.log(`\n========================================`);
@@ -24,7 +24,7 @@ async function testAsUser(email, label) {
   let sessionToken = null;
   const passwordsToTry = process.env.TEST_PASSWORD ? [process.env.TEST_PASSWORD] : [];
   for (const pwd of passwordsToTry) {
-    const anon = createClient(env.VITE_SUPABASE_URL, env.VITE_SUPABASE_ANON_KEY);
+    const anon = createClient(env.VITE_SUPABASE_URL, env.VITE_SUPABASE_PUBLISHABLE_KEY || env.SUPABASE_PUBLISHABLE_KEY || env.VITE_SUPABASE_ANON_KEY);
     const { data, error } = await anon.auth.signInWithPassword({ email, password: pwd });
     if (!error && data.session) {
       sessionToken = data.session.access_token;
@@ -53,7 +53,7 @@ async function testAsUser(email, label) {
       return;
     }
     const token_hash = linkData.properties.hashed_token;
-    const anon = createClient(env.VITE_SUPABASE_URL, env.VITE_SUPABASE_ANON_KEY);
+    const anon = createClient(env.VITE_SUPABASE_URL, env.VITE_SUPABASE_PUBLISHABLE_KEY || env.SUPABASE_PUBLISHABLE_KEY || env.VITE_SUPABASE_ANON_KEY);
     const { data: verifyData, error: vErr } = await anon.auth.verifyOtp({
       token_hash,
       type: 'magiclink',

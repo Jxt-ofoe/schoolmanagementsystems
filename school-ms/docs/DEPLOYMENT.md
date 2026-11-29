@@ -1,7 +1,7 @@
 # Deploying to Supabase + Vercel
 
 > Nothing in this repository has been deployed. These are the steps for you to run with your own accounts.
-> The **service-role key** is never put in Vercel, in a `VITE_` variable, in the repo or in chat. Supabase gives it to Edge Functions automatically.
+> The **secret API key** must be configured as a server-only Vercel environment variable because the `/api/*` serverless routes use it. Never put it in a `VITE_` variable, the browser bundle, the repo or chat. Supabase injects the publishable and secret key sets into Edge Functions automatically.
 
 ## 0. Prerequisites
 - A Supabase project. Create a separate **development** project for testing.
@@ -37,7 +37,7 @@ supabase secrets set SITE_URL=https://<your-app>.vercel.app
 supabase secrets set ALLOWED_ORIGINS=https://<your-app>.vercel.app
 supabase functions deploy invite-user
 ```
-`SUPABASE_URL`, `SUPABASE_ANON_KEY` and `SUPABASE_SERVICE_ROLE_KEY` are injected automatically. `invite-user` won't run without `SITE_URL`, because invitation links must never be built from request headers.
+`SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEYS` and `SUPABASE_SECRET_KEYS` are injected automatically. `invite-user` reads the `default` keys from the two key sets and retains support for legacy key variables during the transition. `invite-user` won't run without `SITE_URL`, because invitation links must never be built from request headers.
 
 ## 4. First Super Admin (one-time, manual)
 There are no default credentials. To create the platform owner:
@@ -51,14 +51,18 @@ There are no default credentials. To create the platform owner:
 
 ## 5. Vercel
 1. *New Project* → import the repository. Vercel detects Vite. `vercel.json` sets the build command, the SPA rewrites and the security headers.
+   In Supabase Dashboard → **Settings → API Keys**, create the default publishable and secret keys if they do not exist yet. Creating them leaves legacy keys active.
 2. **Environment variables** (Production, and Preview if wanted):
    | Name | Value |
    |---|---|
    | `VITE_SUPABASE_URL` | `https://<project-ref>.supabase.co` |
-   | `VITE_SUPABASE_ANON_KEY` | the project's anon / publishable key |
+   | `VITE_SUPABASE_PUBLISHABLE_KEY` | project's publishable API key |
+   | `SUPABASE_SECRET_KEY` | project's secret API key; required by server-side `/api/*` routes; keep server-only |
    | `PAYSTACK_SECRET_KEY` | Paystack secret key (Production) |
    | `PAYMENT_SIMULATION` | `false` (Production); set `true` in local/preview environments to simulate payments without live keys |
+   Set the secret key for each Vercel environment (Production and Preview, if used). Do not prefix it with `VITE_`. After adding or changing environment variables, redeploy so the serverless functions receive them.
 3. Deploy. Then put the final URL into Supabase *Site URL*, *Redirect URLs*, `SITE_URL` and `ALLOWED_ORIGINS`.
+4. Verify login, authenticated data access, staff invitations and server-side API routes before deactivating legacy keys. Keep the legacy keys active during rollout; disable them only after all app deployments, maintenance scripts and external integrations use the new keys.
 
 `vercel.json` sends a Content-Security-Policy whose `connect-src` allows `https://*.supabase.co`. If you use a custom Supabase domain, add it there.
 

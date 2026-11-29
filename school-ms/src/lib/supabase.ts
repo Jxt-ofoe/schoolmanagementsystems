@@ -1,29 +1,24 @@
 import { createClient } from '@supabase/supabase-js';
 
 const rawUrl =
-  import.meta.env.VITE_SUPABASE_URL ||
-  (import.meta.env as any).SUPABASE_URL ||
-  (import.meta.env as any).NEXT_PUBLIC_SUPABASE_URL;
+  import.meta.env.VITE_SUPABASE_URL;
 
-const rawAnonKey =
-  import.meta.env.VITE_SUPABASE_ANON_KEY ||
-  (import.meta.env as any).SUPABASE_ANON_KEY ||
-  (import.meta.env as any).NEXT_PUBLIC_SUPABASE_ANON_KEY ||
-  (import.meta.env as any).SUPABASE_PUBLISHABLE_KEY ||
-  (import.meta.env as any).VITE_SUPABASE_PUBLISHABLE_KEY ||
-  (import.meta.env as any).SUPABASE_KEY;
+const rawPublishableKey =
+  import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY ||
+  import.meta.env.VITE_SUPABASE_ANON_KEY;
 
-const trimmedUrl = typeof rawUrl === 'string' ? rawUrl.trim() : rawUrl;
-const trimmedAnonKey = typeof rawAnonKey === 'string' ? rawAnonKey.trim() : rawAnonKey;
-
-/** Shown on screen instead of a blank page when env vars are missing. */
-export const configError =
-  !trimmedUrl || !trimmedAnonKey
-    ? 'Missing Supabase credentials (VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY). Please ensure they are added to your Vercel Environment Variables (or .env.local locally) and redeploy.'
-    : null;
+const trimmedUrl = typeof rawUrl === 'string' ? rawUrl.trim() : '';
+const trimmedPublishableKey = typeof rawPublishableKey === 'string' ? rawPublishableKey.trim() : rawPublishableKey;
 
 // "same-origin" is used only by the local development stack (services proxied by Vite).
-const url = trimmedUrl === 'same-origin' ? window.location.origin : trimmedUrl;
+const resolvedUrl = trimmedUrl === 'same-origin' ? window.location.origin : trimmedUrl;
+const url = /^https?:\/\//i.test(resolvedUrl) ? resolvedUrl : '';
+
+/** Shown on screen instead of a blank page when env vars are missing or invalid. */
+export const configError =
+  !url || !trimmedPublishableKey
+    ? 'Missing or invalid Supabase credentials (VITE_SUPABASE_URL / VITE_SUPABASE_PUBLISHABLE_KEY). Please ensure they are configured in Vercel Environment Variables (or .env.local locally) and redeploy.'
+    : null;
 
 /**
  * Security decision: Never store auth tokens in localStorage (XSS protection).
@@ -39,7 +34,19 @@ const memoryStorage = (() => {
   };
 })();
 
-export const supabase = createClient(url || 'http://localhost.invalid', trimmedAnonKey || 'missing-anon-key', {
+const supabaseFetch: typeof fetch = async (input, init) => {
+  const headers = new Headers(init?.headers);
+  if (
+    trimmedPublishableKey?.startsWith('sb_publishable_') &&
+    headers.get('Authorization') === `Bearer ${trimmedPublishableKey}`
+  ) {
+    headers.delete('Authorization');
+  }
+  return fetch(input, { ...init, headers });
+};
+
+export const supabase = createClient(url || 'http://localhost:54321', trimmedPublishableKey || 'missing-publishable-key', {
+  global: { fetch: supabaseFetch },
   auth: {
     persistSession: false,
     autoRefreshToken: false,

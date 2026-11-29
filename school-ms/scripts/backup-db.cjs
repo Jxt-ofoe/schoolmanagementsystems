@@ -1,4 +1,4 @@
-const { createClient } = require('@supabase/supabase-js');
+const { createSupabaseClient: createClient } = require('./lib/supabase-client.cjs');
 const fs = require('fs');
 const path = require('path');
 
@@ -21,12 +21,12 @@ const getArg = (name) => {
 const hasFlag = (name) => args.includes(`--${name}`);
 
 const SUPABASE_URL = getArg('url') || process.env.VITE_SUPABASE_URL;
-const SERVICE_KEY = getArg('key') || process.env.SUPABASE_SERVICE_ROLE_KEY;
+const SERVICE_KEY = getArg('key') || process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY;
 const TARGET_SCHOOL_ID = getArg('school');
 const ALL_AUDIT_LOGS = hasFlag('all-audit-logs');
 
 if (!SUPABASE_URL || !SERVICE_KEY) {
-  console.error('Error: VITE_SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY must be set in .env.local or passed via CLI.');
+  console.error('Error: VITE_SUPABASE_URL and SUPABASE_SECRET_KEY must be set in .env.local or passed via CLI.');
   process.exit(1);
 }
 

@@ -10,11 +10,11 @@ if (fs.existsSync(envFile)) {
 }
 
 async function inspectOpenAPI() {
+  const key = env.SUPABASE_SECRET_KEY || env.SUPABASE_SERVICE_ROLE_KEY;
+  const headers = { apikey: key };
+  if (!key?.startsWith('sb_')) headers.Authorization = `Bearer ${key}`;
   const res = await fetch(`${env.VITE_SUPABASE_URL}/rest/v1/`, {
-    headers: {
-      'apikey': env.SUPABASE_SERVICE_ROLE_KEY,
-      'Authorization': `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`
-    }
+    headers,
   });
   const data = await res.json();
   const paths = Object.keys(data.paths || {});

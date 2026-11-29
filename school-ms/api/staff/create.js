@@ -1,25 +1,20 @@
 import { z } from 'zod';
-import { createClient } from '@supabase/supabase-js';
 import {
   COOKIE_ACCESS,
   parseCookies,
   requireAuthSession,
   requireReauth,
 } from '../_lib/auth-middleware.js';
+import {
+  createSupabaseClient as createClient,
+  getSupabasePublishableKey,
+  getSupabaseSecretKey,
+  getSupabaseUrl,
+} from '../_lib/supabase-env.js';
 
-const SUPABASE_URL =
-  process.env.VITE_SUPABASE_URL ||
-  process.env.SUPABASE_URL ||
-  process.env.NEXT_PUBLIC_SUPABASE_URL;
-const ANON_KEY =
-  process.env.VITE_SUPABASE_ANON_KEY ||
-  process.env.SUPABASE_ANON_KEY ||
-  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
-  process.env.SUPABASE_PUBLISHABLE_KEY ||
-  process.env.VITE_SUPABASE_PUBLISHABLE_KEY;
-const SERVICE_KEY =
-  process.env.SUPABASE_SERVICE_ROLE_KEY ||
-  process.env.SUPABASE_SERVICE_KEY;
+const SUPABASE_URL = getSupabaseUrl();
+const ANON_KEY = getSupabasePublishableKey();
+const SERVICE_KEY = getSupabaseSecretKey();
 
 const createStaffSchema = z.object({
   email: z.string().trim().toLowerCase().email('Invalid email address').max(150),
@@ -37,8 +32,8 @@ const createStaffSchema = z.object({
 export async function handleCreateStaff(rawBody, authHeader) {
   const missing = [];
   if (!SUPABASE_URL) missing.push('VITE_SUPABASE_URL');
-  if (!ANON_KEY) missing.push('VITE_SUPABASE_ANON_KEY');
-  if (!SERVICE_KEY) missing.push('SUPABASE_SERVICE_ROLE_KEY');
+  if (!ANON_KEY) missing.push('SUPABASE_PUBLISHABLE_KEY');
+  if (!SERVICE_KEY) missing.push('SUPABASE_SECRET_KEY');
   if (missing.length > 0) {
     throw new Error(`Server configuration error: missing ${missing.join(', ')} in environment variables`);
   }

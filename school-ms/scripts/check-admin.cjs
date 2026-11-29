@@ -1,4 +1,4 @@
-const { createClient } = require('@supabase/supabase-js');
+const { createSupabaseClient: createClient } = require('./lib/supabase-client.cjs');
 const fs = require('fs');
 const path = require('path');
 const envFile = path.resolve(__dirname, '../.env.local');
@@ -9,7 +9,7 @@ if (fs.existsSync(envFile)) {
     if (k && v.length) env[k] = v.join('=').trim();
   }
 }
-const adminSupabase = createClient(env.VITE_SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY);
+const adminSupabase = createClient(env.VITE_SUPABASE_URL, env.SUPABASE_SECRET_KEY || env.SUPABASE_SERVICE_ROLE_KEY);
 
 async function checkAdmin() {
   const { data: { user } } = await adminSupabase.auth.admin.getUserById('f8f4eaf9-e5ff-4227-a6b8-b322921dfab5');
@@ -20,7 +20,7 @@ async function checkAdmin() {
     type: 'magiclink',
     email: user.email,
   });
-  const anon = createClient(env.VITE_SUPABASE_URL, env.VITE_SUPABASE_ANON_KEY);
+  const anon = createClient(env.VITE_SUPABASE_URL, env.VITE_SUPABASE_PUBLISHABLE_KEY || env.SUPABASE_PUBLISHABLE_KEY || env.VITE_SUPABASE_ANON_KEY);
   await anon.auth.verifyOtp({
     token_hash: linkData.properties.hashed_token,
     type: 'magiclink',

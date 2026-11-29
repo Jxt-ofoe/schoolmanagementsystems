@@ -1,16 +1,13 @@
 import { z } from 'zod';
-import { createClient } from '@supabase/supabase-js';
+import {
+  createSupabaseClient as createClient,
+  getSupabasePublishableKey,
+  getSupabaseSecretKey,
+  getSupabaseUrl,
+} from '../_lib/supabase-env.js';
 
-const SUPABASE_URL =
-  process.env.VITE_SUPABASE_URL ||
-  process.env.SUPABASE_URL ||
-  process.env.NEXT_PUBLIC_SUPABASE_URL;
-const ANON_KEY =
-  process.env.VITE_SUPABASE_ANON_KEY ||
-  process.env.SUPABASE_ANON_KEY ||
-  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
-  process.env.SUPABASE_PUBLISHABLE_KEY ||
-  process.env.VITE_SUPABASE_PUBLISHABLE_KEY;
+const SUPABASE_URL = getSupabaseUrl();
+const ANON_KEY = getSupabasePublishableKey();
 
 const ALLOWED_MIME_TYPES = {
   'image/png': 'png',
@@ -32,9 +29,9 @@ export async function handleSchoolLogo(rawBody, authHeader) {
     throw new Error('Server configuration error: SUPABASE_URL and ANON_KEY must be configured in environment');
   }
 
-  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  const serviceKey = getSupabaseSecretKey();
   if (!serviceKey) {
-    throw new Error('Server configuration error: SUPABASE_SERVICE_ROLE_KEY is not configured');
+    throw new Error('Server configuration error: SUPABASE_SECRET_KEY is not configured');
   }
 
   const parseResult = logoPostSchema.safeParse(rawBody);
@@ -210,7 +207,7 @@ export async function handleGetSchoolLogo(schoolId, authHeader) {
   const uuidResult = z.string().uuid().safeParse(schoolId);
   if (!uuidResult.success) return { url: null };
 
-  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  const serviceKey = getSupabaseSecretKey();
   if (!serviceKey || !SUPABASE_URL || !ANON_KEY) return { url: null };
 
   // Finding L-5: require Bearer token + role check on GET

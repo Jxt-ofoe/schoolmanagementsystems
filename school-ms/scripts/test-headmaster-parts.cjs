@@ -1,4 +1,4 @@
-const { createClient } = require('@supabase/supabase-js');
+const { createSupabaseClient: createClient } = require('./lib/supabase-client.cjs');
 const fs = require('fs');
 const path = require('path');
 const envFile = path.resolve(__dirname, '../.env.local');
@@ -17,7 +17,7 @@ async function testParts() {
     console.error('Missing SEED_HM_PASSWORD environment variable');
     process.exit(1);
   }
-  const anon = createClient(env.VITE_SUPABASE_URL, env.VITE_SUPABASE_ANON_KEY);
+  const anon = createClient(env.VITE_SUPABASE_URL, env.VITE_SUPABASE_PUBLISHABLE_KEY || env.SUPABASE_PUBLISHABLE_KEY || env.VITE_SUPABASE_ANON_KEY);
   await anon.auth.signInWithPassword({
     email,
     password,

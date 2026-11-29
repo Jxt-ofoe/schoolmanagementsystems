@@ -1,16 +1,20 @@
 import crypto from 'node:crypto';
-import { createClient } from '@supabase/supabase-js';
+import {
+  createSupabaseClient as createClient,
+  getSupabaseSecretKey,
+  getSupabaseUrl,
+} from '../_lib/supabase-env.js';
 
-const SUPABASE_URL = process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL;
+const SUPABASE_URL = getSupabaseUrl();
 
 export async function handlePaystackWebhook(rawBody, signature) {
   if (!SUPABASE_URL) {
     throw new Error('Server configuration error: SUPABASE_URL is not configured');
   }
 
-  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  const serviceKey = getSupabaseSecretKey();
   if (!serviceKey) {
-    throw new Error('Server configuration error: SUPABASE_SERVICE_ROLE_KEY is not configured');
+    throw new Error('Server configuration error: SUPABASE_SECRET_KEY is not configured');
   }
 
   const webhookSecret = process.env.PAYSTACK_WEBHOOK_SECRET || process.env.PAYSTACK_SECRET_KEY;
