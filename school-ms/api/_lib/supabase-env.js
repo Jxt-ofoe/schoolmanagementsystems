@@ -34,8 +34,8 @@ export function getSupabaseEnv() {
   if (!url || !anonKey || !serviceKey) {
     const missing = [];
     if (!url) missing.push('SUPABASE_URL');
-    if (!anonKey) missing.push('SUPABASE_PUBLISHABLE_KEY');
-    if (!serviceKey) missing.push('SUPABASE_SECRET_KEY');
+    if (!anonKey) missing.push('SUPABASE_PUBLISHABLE_KEY (or VITE_SUPABASE_PUBLISHABLE_KEY)');
+    if (!serviceKey) missing.push('SUPABASE_SECRET_KEY (legacy: SUPABASE_SERVICE_ROLE_KEY)');
     throw new Error(`Server configuration error: missing ${missing.join(', ')}`);
   }
 
